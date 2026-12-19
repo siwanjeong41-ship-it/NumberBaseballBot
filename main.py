@@ -44,9 +44,9 @@ def run_console_mode() -> None:
     """단독 시연 및 테스트용 콘솔(CLI) 모드를 실행한다."""
     try:
         from baseball.console.console_app import ConsoleApp
-    except ModuleNotFoundError:
-        print("[안내] 콘솔 모드 모듈(baseball/console)이 아직 구현되지 않았다.")
-        print("[안내] 6단계 구현 완료 후 콘솔 모드를 실행할 수 있다.")
+    except ModuleNotFoundError as error:
+        print(f"[오류] 필요한 모듈을 찾을 수 없다: {error.name}", file=sys.stderr)
+        print("[안내] pip install -r requirements.txt 실행 여부를 확인한다.", file=sys.stderr)
         return
 
     app = ConsoleApp(stats_path=get_stats_path())
@@ -66,9 +66,9 @@ def run_bot_mode() -> None:
 
     try:
         from baseball.view.commands import run_discord_bot
-    except ModuleNotFoundError:
-        print("[안내] Discord 봇 UI 모듈(baseball/view)이 아직 구현되지 않았다.")
-        print("[안내] 9단계 구현 완료 후 Discord 봇을 실행할 수 있다.")
+    except ModuleNotFoundError as error:
+        print(f"[오류] 필요한 모듈을 찾을 수 없다: {error.name}", file=sys.stderr)
+        print("[안내] pip install -r requirements.txt 실행 여부를 확인한다.", file=sys.stderr)
         return
 
     run_discord_bot(

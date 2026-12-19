@@ -624,7 +624,7 @@ class GameController:
                 self._session.winner,
             )
             self._stats_save_error = None
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             self._stats_save_error = f"전적 저장에 실패했다: {exc}"
             self._append_log(f"[경고] {self._stats_save_error}")
 

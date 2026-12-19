@@ -182,3 +182,14 @@ class LobbyView(discord.ui.View):
             await interaction.response.send_message(f"⚠️ {exc}", ephemeral=True)
             return
         await self._refresh_message(interaction, snap)
+
+    async def on_timeout(self) -> None:
+        """제한 시간 동안 조작이 없으면 로비를 무효 처리하여 채널 점유를 해제한다."""
+        if self._controller.stage is not ControllerStage.LOBBY:
+            return
+        try:
+            await self._controller.cancel_game(
+                reason="로비가 장시간 조작되지 않아 자동으로 무효 처리되었다."
+            )
+        except (PermissionError, RuntimeError):
+            return

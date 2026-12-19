@@ -164,11 +164,11 @@ class _ChannelGameUI:
                 embed = build_game_embed(snapshot)
                 next_view = None
 
-            self._stop_managed_view()
             try:
                 await self._message.edit(embed=embed, view=next_view)
             except discord.NotFound:
                 self._message_missing = True
+                self._stop_managed_view()
                 if next_view is not None:
                     next_view.stop()
                 logger.warning(
@@ -185,6 +185,7 @@ class _ChannelGameUI:
                     exc,
                 )
             else:
+                self._stop_managed_view()
                 self._managed_view = next_view
                 self._last_render_key = render_key
 
@@ -276,19 +277,32 @@ class NumberBaseballBot(discord.Client):
         ) -> None:
             await interaction.response.defer()
             initial_mode = GameMode(mode.value) if mode is not None else GameMode.DUEL
-            embed, chart_file = await prepare_stats_payload(
-                self.stats_repository,
-                initial_mode,
-            )
+            try:
+                embed, chart_file = await prepare_stats_payload(
+                    self.stats_repository,
+                    initial_mode,
+                )
+            except (OSError, ValueError) as exc:
+                logger.warning("전적 파일 조회 실패: %s", exc)
+                await interaction.followup.send(
+                    f"⚠️ 전적 파일({self.stats_repository.file_path.name})을 읽을 수 없다: {exc}"
+                )
+                return
+
             stats_view = StatsView(self.stats_repository, initial_mode=initial_mode)
             if chart_file is not None:
-                await interaction.followup.send(
+                stats_view.message = await interaction.followup.send(
                     embed=embed,
                     view=stats_view,
                     file=chart_file,
+                    wait=True,
                 )
             else:
-                await interaction.followup.send(embed=embed, view=stats_view)
+                stats_view.message = await interaction.followup.send(
+                    embed=embed,
+                    view=stats_view,
+                    wait=True,
+                )
 
         @self.tree.command(
             name="게임취소",

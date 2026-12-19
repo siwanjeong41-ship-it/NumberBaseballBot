@@ -108,6 +108,7 @@ class SecretSetupView(discord.ui.View):
         super().__init__(timeout=timeout)
         self._controller = controller
         self._on_state_updated = on_state_updated
+        self._initial_ready_ids = controller.snapshot.secret_ready_ids
 
     @discord.ui.button(
         label="비밀 숫자 입력",
@@ -171,3 +172,17 @@ class SecretSetupView(discord.ui.View):
         await interaction.response.send_message("게임을 취소하고 무효 처리했다.", ephemeral=True)
         if self._on_state_updated is not None:
             await self._on_state_updated(snap)
+
+    async def on_timeout(self) -> None:
+        """설정 진행 없이 제한 시간이 지나면 게임을 무효 처리하여 채널 점유를 해제한다."""
+        snap = self._controller.snapshot
+        if snap.stage is not ControllerStage.SETUP:
+            return
+        if snap.secret_ready_ids != self._initial_ready_ids:
+            return
+        try:
+            await self._controller.cancel_game(
+                reason="비밀 숫자 설정이 장시간 진행되지 않아 자동으로 무효 처리되었다."
+            )
+        except (PermissionError, RuntimeError):
+            return

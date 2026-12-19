@@ -166,7 +166,13 @@ class ConsoleApp:
 
     def _show_stats(self) -> None:
         """모드별 누적 전적을 파일에서 불러와 표 형태로 출력한다."""
-        stats_map = self._stats_repository.load_stats()
+        try:
+            stats_map = self._stats_repository.load_stats()
+        except (OSError, ValueError) as exc:
+            self._output(f"[경고] 전적 파일을 읽을 수 없다: {exc}")
+            self._output(f"(전적 파일 경로: {self._stats_repository.file_path})")
+            return
+
         self._output("")
         self._output("========================================")
         self._output("             모드별 전적 조회")

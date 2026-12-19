@@ -128,6 +128,7 @@ class StatsView(discord.ui.View):
         super().__init__(timeout=timeout)
         self._repository = repository
         self._current_mode: GameMode = initial_mode
+        self.message: discord.Message | None = None
         self._sync_button_styles()
 
     @property
@@ -157,9 +158,17 @@ class StatsView(discord.ui.View):
     ) -> None:
         """지정 모드의 최신 전적과 차트를 다시 불러와 메시지를 갱신한다."""
         await interaction.response.defer()
+        try:
+            embed, chart_file = await prepare_stats_payload(self._repository, mode)
+        except (OSError, ValueError) as exc:
+            await interaction.followup.send(
+                f"⚠️ 전적 파일을 읽을 수 없다: {exc}",
+                ephemeral=True,
+            )
+            return
+
         self._current_mode = mode
         self._sync_button_styles()
-        embed, chart_file = await prepare_stats_payload(self._repository, mode)
         await interaction.edit_original_response(
             embed=embed,
             view=self,
@@ -203,7 +212,14 @@ class StatsView(discord.ui.View):
         await self._render_mode(interaction, self._current_mode)
 
     async def on_timeout(self) -> None:
-        """View 만료 시 모든 버튼을 비활성화한다."""
+        """View 만료 시 모든 버튼을 비활성화하고 원본 메시지에 반영한다."""
         for child in self.children:
             if isinstance(child, discord.ui.Button):
                 child.disabled = True
+
+        if self.message is None:
+            return
+        try:
+            await self.message.edit(view=self)
+        except discord.HTTPException:
+            return
