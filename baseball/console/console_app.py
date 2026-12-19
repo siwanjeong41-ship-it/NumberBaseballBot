@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 import getpass
 from pathlib import Path
 import time
@@ -13,14 +13,17 @@ from baseball.model.enums import GameMode
 from baseball.model.exceptions import InvalidInputException
 from baseball.model.name_validator import NameValidator
 from baseball.model.player import Player
-from baseball.model.session import GameSession
-from baseball.stats.repository import StatsRepository
+from baseball.model.session import create_session
+from baseball.stats.chart import build_win_rate_chart
+from baseball.stats.player_stats import PlayerStats
+from baseball.stats.repository import SOURCE_CONSOLE, StatsRepository
 
 InputFunc = Callable[[str], str]
 OutputFunc = Callable[[str], None]
 ClockFunc = Callable[[], float]
 
 _CANCEL_KEYWORD: Final[str] = "취소"
+_CHART_DIR_NAME: Final[str] = "charts"
 
 
 class ConsoleApp:
@@ -30,12 +33,22 @@ class ConsoleApp:
         self,
         stats_path: str | Path = "stats.csv",
         *,
+        chart_dir: str | Path | None = None,
         input_fn: InputFunc = input,
         secret_input_fn: InputFunc = getpass.getpass,
         output_fn: OutputFunc = print,
         clock_fn: ClockFunc = time.monotonic,
     ) -> None:
+        """전적 파일 경로와 입출력 함수를 받아 초기화한다.
+
+        chart_dir을 생략하면 전적 파일이 있는 폴더의 charts 폴더에 그래프를 저장한다.
+        """
         self._stats_repository: StatsRepository = StatsRepository(stats_path)
+        self._chart_dir: Path = (
+            Path(chart_dir)
+            if chart_dir is not None
+            else self._stats_repository.file_path.parent / _CHART_DIR_NAME
+        )
         self._input: InputFunc = input_fn
         self._secret_input: InputFunc = secret_input_fn
         self._output: OutputFunc = output_fn
@@ -73,7 +86,7 @@ class ConsoleApp:
             f"2. 다인 PvP 모드 ({GameMode.MULTI.min_players}~{GameMode.MULTI.max_players}명)"
         )
         self._output("3. PvE 모드 (컴퓨터 대결, 10회 제한)")
-        self._output("4. 전적 조회")
+        self._output("4. 전적 조회 (표 출력 + 승률 그래프 저장)")
         self._output("0. 종료")
         self._output("----------------------------------------")
 
@@ -93,7 +106,7 @@ class ConsoleApp:
             return
 
         try:
-            session = GameSession(mode, players)
+            session = create_session(mode, players)
         except InvalidInputException as exc:
             self._output(f"[경고] 게임을 시작할 수 없다: {exc}")
             return
@@ -165,9 +178,12 @@ class ConsoleApp:
         return players
 
     def _show_stats(self) -> None:
-        """모드별 누적 전적을 파일에서 불러와 표 형태로 출력한다."""
+        """콘솔 전적을 파일에서 불러와 표로 출력하고 승률 그래프를 PNG로 저장한다.
+
+        Discord 봇에서 쌓인 전적은 제외하고 콘솔에서 닉네임으로 기록한 전적만 보여 준다.
+        """
         try:
-            stats_map = self._stats_repository.load_stats()
+            stats_map = self._stats_repository.load_stats(SOURCE_CONSOLE)
         except (OSError, ValueError) as exc:
             self._output(f"[경고] 전적 파일을 읽을 수 없다: {exc}")
             self._output(f"(전적 파일 경로: {self._stats_repository.file_path})")
@@ -175,7 +191,7 @@ class ConsoleApp:
 
         self._output("")
         self._output("========================================")
-        self._output("             모드별 전적 조회")
+        self._output("        모드별 전적 조회 (콘솔 전적)")
         self._output("========================================")
 
         if all(not entries for entries in stats_map.values()):
@@ -200,7 +216,37 @@ class ConsoleApp:
                 )
 
         self._output("")
+        self._save_charts(stats_map)
         self._output(f"(전적 파일 경로: {self._stats_repository.file_path})")
+
+    def _save_charts(
+        self,
+        stats_map: Mapping[GameMode, Sequence[PlayerStats]],
+    ) -> None:
+        """전적이 있는 모드마다 승률 그래프를 PNG 파일로 저장하고 경로를 안내한다."""
+        saved_paths: list[Path] = []
+        try:
+            for mode in GameMode:
+                buffer = build_win_rate_chart(mode, stats_map[mode])
+                if buffer is None:
+                    continue
+                self._chart_dir.mkdir(parents=True, exist_ok=True)
+                chart_path = self._chart_dir / f"win_rate_{mode.value.lower()}.png"
+                chart_path.write_bytes(buffer.getvalue())
+                saved_paths.append(chart_path)
+        except ModuleNotFoundError:
+            self._output(
+                "[안내] matplotlib이 설치되지 않아 그래프를 만들지 못했다. "
+                "(pip install -r requirements.txt)"
+            )
+            return
+        except OSError as exc:
+            self._output(f"[경고] 그래프 파일을 저장하지 못했다: {exc}")
+            return
+
+        self._output("[그래프] 모드별 승률 그래프를 저장했다.")
+        for chart_path in saved_paths:
+            self._output(f"  - {chart_path}")
 
     def _read_line(self, prompt: str) -> str | None:
         """입력 한 줄을 읽고 Ctrl+C/EOF 발생 시 None을 반환한다."""

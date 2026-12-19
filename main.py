@@ -1,7 +1,9 @@
 """숫자야구 프로그램의 통합 실행 진입점 모듈.
 
 커맨드라인 인자(--console, --bot) 또는 대화형 메뉴를 통해
-단독 시연용 콘솔 모드와 Discord 봇 모드를 선택하여 실행한다.
+콘솔 모드와 Discord 봇 모드를 선택하여 실행한다.
+봇을 실행할 수 없는 환경(라이브러리 미설치, 토큰 미설정, 토큰 오류)에서는
+안내 문구를 출력하고 콘솔 모드로 전환한다.
 """
 
 from __future__ import annotations
@@ -11,7 +13,9 @@ import os
 import sys
 from pathlib import Path
 
-from dotenv import load_dotenv
+PROJECT_DIR = Path(__file__).resolve().parent
+TOKEN_PLACEHOLDER = "your_discord_bot_token_here"
+MIN_PYTHON = (3, 10)
 
 
 def parse_args() -> argparse.Namespace:
@@ -34,14 +38,33 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def load_env_file() -> None:
+    """프로젝트 폴더의 .env 파일을 환경변수로 읽어 들인다.
+
+    콘솔 모드는 외부 라이브러리 없이도 실행되어야 하므로,
+    python-dotenv가 설치되지 않은 환경에서는 이 단계를 건너뛴다.
+    """
+    try:
+        from dotenv import load_dotenv
+    except ModuleNotFoundError:
+        return
+
+    load_dotenv(PROJECT_DIR / ".env")
+
+
 def get_stats_path() -> Path:
-    """환경변수에서 전적 CSV 파일 경로를 조회하여 반환한다."""
-    raw_path = os.getenv("STATS_FILE_PATH", "stats.csv").strip()
-    return Path(raw_path) if raw_path else Path("stats.csv")
+    """전적 CSV 파일 경로를 반환한다.
+
+    상대 경로는 실행한 위치가 아니라 프로젝트 폴더를 기준으로 해석하므로,
+    어느 폴더에서 실행해도 같은 stats.csv를 사용한다.
+    """
+    raw_path = os.getenv("STATS_FILE_PATH", "").strip() or "stats.csv"
+    path = Path(raw_path).expanduser()
+    return path if path.is_absolute() else PROJECT_DIR / path
 
 
 def run_console_mode() -> None:
-    """단독 시연 및 테스트용 콘솔(CLI) 모드를 실행한다."""
+    """Discord 없이 실행하는 콘솔(CLI) 모드를 시작한다."""
     try:
         from baseball.console.console_app import ConsoleApp
     except ModuleNotFoundError as error:
@@ -53,29 +76,51 @@ def run_console_mode() -> None:
     app.run()
 
 
+def switch_to_console(reason: str, guide: str) -> None:
+    """봇을 실행할 수 없는 이유와 해결 방법을 안내한 뒤 콘솔 모드로 전환한다."""
+    print(f"[안내] {reason}")
+    print(f"[안내] {guide}")
+    print("[안내] 콘솔 모드로 전환한다.")
+    run_console_mode()
+
+
 def run_bot_mode() -> None:
-    """환경변수를 검증한 뒤 Discord 봇 모드를 실행한다."""
+    """Discord 봇을 실행한다. 실행할 수 없는 환경이면 콘솔 모드로 전환한다."""
+    try:
+        import discord
+
+        from baseball.view.commands import run_discord_bot
+    except ModuleNotFoundError as error:
+        switch_to_console(
+            f"필요한 모듈을 찾을 수 없다: {error.name}",
+            "pip install -r requirements.txt 를 실행하면 봇 모드를 쓸 수 있다.",
+        )
+        return
+
     token = os.getenv("DISCORD_TOKEN", "").strip()
-    if not token or token == "your_discord_bot_token_here":
-        print("[오류] .env 파일에 유효한 DISCORD_TOKEN이 설정되지 않았다.", file=sys.stderr)
-        print("[안내] .env.example을 복사해 .env를 생성한 뒤 토큰을 입력한다.", file=sys.stderr)
+    if not token or token == TOKEN_PLACEHOLDER:
+        switch_to_console(
+            "DISCORD_TOKEN이 설정되지 않았다.",
+            ".env.example을 복사해 .env를 만들고 봇 토큰을 입력하면 봇 모드를 쓸 수 있다.",
+        )
         return
 
     guild_id_raw = os.getenv("TEST_GUILD_ID", "").strip()
     test_guild_id = int(guild_id_raw) if guild_id_raw.isdigit() else None
+    if guild_id_raw and test_guild_id is None:
+        print("[경고] TEST_GUILD_ID가 숫자가 아니어서 사용하지 않는다.")
 
     try:
-        from baseball.view.commands import run_discord_bot
-    except ModuleNotFoundError as error:
-        print(f"[오류] 필요한 모듈을 찾을 수 없다: {error.name}", file=sys.stderr)
-        print("[안내] pip install -r requirements.txt 실행 여부를 확인한다.", file=sys.stderr)
-        return
-
-    run_discord_bot(
-        token=token,
-        stats_path=get_stats_path(),
-        test_guild_id=test_guild_id,
-    )
+        run_discord_bot(
+            token=token,
+            stats_path=get_stats_path(),
+            test_guild_id=test_guild_id,
+        )
+    except discord.LoginFailure:
+        switch_to_console(
+            "DISCORD_TOKEN이 올바르지 않아 Discord에 로그인하지 못했다.",
+            "Discord Developer Portal에서 토큰을 확인해 .env에 다시 입력한다.",
+        )
 
 
 def select_mode_interactive() -> str:
@@ -96,8 +141,14 @@ def select_mode_interactive() -> str:
 
 
 def main() -> None:
-    """환경변수를 로드하고 선택된 실행 모드로 프로그램을 시작한다."""
-    load_dotenv()
+    """실행 환경을 확인하고 선택된 실행 모드로 프로그램을 시작한다."""
+    if sys.version_info < MIN_PYTHON:
+        required = ".".join(str(number) for number in MIN_PYTHON)
+        current = sys.version.split()[0]
+        print(f"[오류] Python {required} 이상이 필요하다. (현재 {current})", file=sys.stderr)
+        return
+
+    load_env_file()
     args = parse_args()
 
     if args.console:
@@ -118,4 +169,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        # 메뉴에서 Ctrl+C 또는 입력 종료(EOF)가 들어오면 오류 추적 없이 끝낸다.
+        print("\n프로그램을 종료한다.")

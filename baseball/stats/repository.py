@@ -1,8 +1,10 @@
-"""CSV 파일 기반 전적 저장소 및 승률 그래프 생성 모듈."""
+"""CSV 파일 기반 전적 저장소 모듈."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+import csv
+from dataclasses import replace
 import io
 import os
 from pathlib import Path
@@ -12,135 +14,40 @@ from typing import Final
 
 from baseball.model.enums import GameMode
 from baseball.model.player import Player
+from baseball.stats.chart import DEFAULT_CHART_TOP_N, build_win_rate_chart
 from baseball.stats.player_stats import PlayerStats
 
-CSV_HEADER: Final[str] = "mode,plays,wins,name"
-DEFAULT_CHART_TOP_N: Final[int] = 10
+CSV_FIELDS: Final[tuple[str, ...]] = ("mode", "player_key", "name", "plays", "wins")
+CSV_HEADER: Final[str] = ",".join(CSV_FIELDS)
+
+# 이름으로만 집계하던 이전 버전의 열 순서. 읽을 때만 지원한다.
+LEGACY_CSV_FIELDS: Final[tuple[str, ...]] = ("mode", "plays", "wins", "name")
+
+SOURCE_DISCORD: Final[str] = "discord"
+SOURCE_CONSOLE: Final[str] = "console"
+
+# 엑셀에서 한글이 깨지지 않도록 BOM이 붙은 UTF-8로 저장한다.
+WRITE_ENCODING: Final[str] = "utf-8-sig"
+# 엑셀이 CSV를 다시 저장하면 cp949가 될 수 있어 두 인코딩을 차례로 시도한다.
+READ_ENCODINGS: Final[tuple[str, ...]] = ("utf-8-sig", "cp949")
+BACKUP_SUFFIX: Final[str] = ".bak"
+
+StatsTable = dict[GameMode, dict[str, PlayerStats]]
 
 
-def _select_korean_font_family() -> str | None:
-    """설치된 폰트 중 한글 출력을 지원하는 첫 번째 폰트 이름을 반환한다."""
-    from matplotlib import font_manager
+def make_player_key(player: Player) -> str:
+    """전적에서 참가자를 구분하는 키를 만든다.
 
-    installed = {font.name for font in font_manager.fontManager.ttflist}
-    for candidate in (
-        "Malgun Gothic",
-        "AppleGothic",
-        "NanumGothic",
-        "Noto Sans CJK KR",
-    ):
-        if candidate in installed:
-            return candidate
-    return None
-
-
-def build_win_rate_chart(
-    mode: GameMode,
-    stats_list: Sequence[PlayerStats],
-    *,
-    top_n: int = DEFAULT_CHART_TOP_N,
-) -> io.BytesIO | None:
-    """모드별 승률 순위 막대 그래프를 메모리 PNG 버퍼로 생성한다.
-
-    전적 데이터가 비어 있으면 None을 반환한다. 전역 pyplot 상태를 사용하지 않아
-    멀티스레드·비동기 환경에서도 안전하게 호출할 수 있다.
+    Discord 참가자는 닉네임을 바꿔도 전적이 이어지도록 사용자 ID를 쓰고,
+    콘솔 참가자는 입력한 닉네임을 쓴다.
     """
-    if not isinstance(mode, GameMode):
-        raise TypeError("mode는 GameMode 열거형이어야 한다.")
-    if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 1:
-        raise ValueError("top_n은 1 이상의 정수여야 한다.")
-
-    if not stats_list:
-        return None
-
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.figure import Figure
-    from matplotlib.font_manager import FontProperties
-
-    targets = list(stats_list[:top_n])
-    font_family = _select_korean_font_family()
-    font_props = (
-        FontProperties(family=font_family)
-        if font_family is not None
-        else FontProperties()
-    )
-
-    names = [item.name for item in targets]
-    win_rates = [item.win_rate for item in targets]
-    colors = ["#5865F2" if idx == 0 else "#7F8CE0" for idx in range(len(targets))]
-
-    height = max(2.8, 0.55 * len(targets) + 1.4)
-    figure = Figure(figsize=(7.2, height), facecolor="white")
-    FigureCanvasAgg(figure)
-    ax = figure.add_subplot(111)
-    ax.set_facecolor("white")
-
-    y_positions = list(range(len(targets)))
-    bars = ax.barh(y_positions, win_rates, color=colors, height=0.6)
-    ax.set_yticks(y_positions)
-    ax.set_yticklabels(names, fontproperties=font_props, fontsize=10)
-    ax.invert_yaxis()
-
-    ax.set_xlim(0, 128)
-    ax.set_xticks([0, 20, 40, 60, 80, 100])
-    ax.set_xlabel(
-        "승률 (%)" if font_family is not None else "Win Rate (%)",
-        fontproperties=font_props,
-        fontsize=10,
-    )
-    title_text = (
-        f"{mode.display_name} 승률 순위 (상위 {len(targets)}명)"
-        if font_family is not None
-        else f"{mode.value} Win Rate Ranking (Top {len(targets)})"
-    )
-    ax.set_title(
-        title_text,
-        fontproperties=font_props,
-        fontsize=12,
-        fontweight="bold",
-        pad=12,
-    )
-
-    ax.grid(axis="x", linestyle="--", alpha=0.35, color="#99AAB5")
-    ax.set_axisbelow(True)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    ax.spines["left"].set_color("#CBD2D9")
-    ax.spines["bottom"].set_color("#CBD2D9")
-
-    for bar, item in zip(bars, targets):
-        label = (
-            f"{item.win_rate_text} ({item.wins}승/{item.plays}전)"
-            if font_family is not None
-            else f"{item.win_rate_text} ({item.wins}/{item.plays})"
-        )
-        ax.text(
-            bar.get_width() + 1.8,
-            bar.get_y() + bar.get_height() / 2,
-            label,
-            va="center",
-            ha="left",
-            fontproperties=font_props,
-            fontsize=9,
-            color="#2C2F33",
-        )
-
-    figure.tight_layout()
-    buffer = io.BytesIO()
-    figure.savefig(
-        buffer,
-        format="png",
-        dpi=150,
-        bbox_inches="tight",
-        pad_inches=0.2,
-        facecolor="white",
-    )
-    buffer.seek(0)
-    return buffer
+    if player.user_id is not None:
+        return f"{SOURCE_DISCORD}:{player.user_id}"
+    return f"{SOURCE_CONSOLE}:{player.name}"
 
 
 class StatsRepository:
-    """stats.csv 파일에 모드별 전적을 저장·조회·시각화하는 저장소 클래스."""
+    """stats.csv 파일에 모드별 전적을 저장·조회하는 저장소 클래스."""
 
     def __init__(self, file_path: str | Path = "stats.csv") -> None:
         """전적 파일 경로를 설정하고 동시성 제어용 락을 초기화한다."""
@@ -160,7 +67,8 @@ class StatsRepository:
     ) -> None:
         """정상 종료된 게임 결과를 반영해 stats.csv에 원자적으로 저장한다.
 
-        컴퓨터(AI) 플레이어는 전적에서 제외하며, 참가자 전원 plays + 1, 승자 wins + 1을 기록한다.
+        컴퓨터 플레이어는 전적에서 제외하며, 참가자 전원 plays + 1, 승자 wins + 1을 기록한다.
+        표시 이름은 이번 게임에서 쓴 이름으로 갱신한다.
         """
         if not isinstance(mode, GameMode):
             raise TypeError("mode는 GameMode 열거형이어야 한다.")
@@ -176,40 +84,60 @@ class StatsRepository:
         if not participants:
             raise ValueError("기록할 플레이어가 1명 이상 필요하다.")
 
-        participant_names = {player.name for player in participants}
-        if len(participant_names) != len(participants):
-            raise ValueError("동일한 이름의 참가자를 중복 기록할 수 없다.")
+        keys = [make_player_key(player) for player in participants]
+        if len(set(keys)) != len(keys):
+            raise ValueError("동일한 참가자를 중복 기록할 수 없다.")
 
         if winner is not None and not isinstance(winner, Player):
             raise TypeError("winner는 Player 객체 또는 None이어야 한다.")
 
-        winner_name: str | None = None
+        winner_key: str | None = None
         if winner is not None and not winner.is_computer:
-            if winner.name not in participant_names:
+            winner_key = make_player_key(winner)
+            if winner_key not in keys:
                 raise ValueError("승자는 참가자 목록에 포함되어야 한다.")
-            winner_name = winner.name
 
         with self._lock:
-            table = self._read_table()
-            mode_entries = table[mode]
+            text = self._read_text()
+            if text is None:
+                # 읽을 수 없는 파일은 백업해 두고 새 파일로 다시 시작한다.
+                self._backup_unreadable_file()
+                text = ""
 
-            for player in participants:
-                current = mode_entries.get(player.name, PlayerStats.empty(player.name))
-                won = winner_name is not None and player.name == winner_name
-                mode_entries[player.name] = current.add_result(won)
+            table = self._parse_table(text)
+            mode_entries = table[mode]
+            for key, player in zip(keys, participants):
+                current = mode_entries.get(key, PlayerStats.empty(key, player.name))
+                renamed = replace(current, name=player.name)
+                mode_entries[key] = renamed.add_result(key == winner_key)
 
             self._write_table(table)
 
-    def load_stats(self) -> dict[GameMode, tuple[PlayerStats, ...]]:
+    def load_stats(
+        self,
+        source: str | None = None,
+    ) -> dict[GameMode, tuple[PlayerStats, ...]]:
         """모든 모드의 전적을 파일에서 다시 읽어 정렬된 불변 튜플 매핑으로 반환한다.
 
+        source에 SOURCE_DISCORD 또는 SOURCE_CONSOLE을 주면 해당 출처의 전적만 반환한다.
         정렬 기준은 승리 수 내림차순, 승률 내림차순, 이름 오름차순이다.
+        파일을 해석할 수 없으면 ValueError가 발생한다.
         """
-        with self._lock:
-            table = self._read_table()
+        if source is not None and not isinstance(source, str):
+            raise TypeError("source는 문자열 또는 None이어야 한다.")
 
+        with self._lock:
+            text = self._read_text()
+        if text is None:
+            raise ValueError("전적 파일의 인코딩을 해석할 수 없다.")
+
+        table = self._parse_table(text)
         return {
-            mode: tuple(self._sort_entries(table[mode]))
+            mode: tuple(
+                item
+                for item in self._sort_entries(table[mode])
+                if source is None or item.source == source
+            )
             for mode in GameMode
         }
 
@@ -218,81 +146,116 @@ class StatsRepository:
         mode: GameMode,
         *,
         top_n: int = DEFAULT_CHART_TOP_N,
+        source: str | None = None,
     ) -> io.BytesIO | None:
-        """지정 모드의 최신 전적을 불러와 승률 순위 PNG 그래프 버퍼를 반환한다."""
-        stats_map = self.load_stats()
+        """지정 모드의 최신 전적을 불러와 승률 PNG 그래프 버퍼를 반환한다."""
+        stats_map = self.load_stats(source)
         return build_win_rate_chart(mode, stats_map[mode], top_n=top_n)
 
-    def _read_table(self) -> dict[GameMode, dict[str, PlayerStats]]:
-        """CSV 파일을 줄 단위로 파싱하여 모드별·이름별 전적 테이블을 구성한다."""
-        table: dict[GameMode, dict[str, PlayerStats]] = {
-            mode: {} for mode in GameMode
-        }
-        if not self._file_path.exists():
-            return table
+    def _read_text(self) -> str | None:
+        """파일 내용을 문자열로 읽는다.
 
-        seen_first_content = False
-        with self._file_path.open("r", encoding="utf-8-sig", newline="") as file:
-            for raw_line in file:
-                line = raw_line.rstrip("\r\n")
-                if not line.strip():
+        파일이 없으면 빈 문자열을, 지원하는 인코딩으로 해석할 수 없으면 None을 반환한다.
+        """
+        if not self._file_path.exists():
+            return ""
+
+        raw = self._file_path.read_bytes()
+        for encoding in READ_ENCODINGS:
+            try:
+                return raw.decode(encoding)
+            except UnicodeDecodeError:
+                continue
+        return None
+
+    def _backup_unreadable_file(self) -> None:
+        """해석할 수 없는 전적 파일을 같은 폴더에 .bak 파일로 옮겨 둔다."""
+        backup_path = self._file_path.with_name(self._file_path.name + BACKUP_SUFFIX)
+        os.replace(self._file_path, backup_path)
+
+    def _parse_table(self, text: str) -> StatsTable:
+        """CSV 문자열을 해석해 모드별·키별 전적 테이블을 구성한다.
+
+        형식에 맞지 않는 줄은 건너뛰고, 같은 키가 여러 줄이면 횟수를 합산한다.
+        """
+        table: StatsTable = {mode: {} for mode in GameMode}
+        legacy_format = False
+
+        try:
+            for row in csv.reader(io.StringIO(text, newline="")):
+                cells = [cell.strip() for cell in row]
+                if not any(cells):
                     continue
 
-                if not seen_first_content:
-                    seen_first_content = True
-                    if line.strip() == CSV_HEADER:
-                        continue
+                if tuple(cells) == CSV_FIELDS:
+                    legacy_format = False
+                    continue
+                if tuple(cells) == LEGACY_CSV_FIELDS:
+                    legacy_format = True
+                    continue
 
-                parsed = self._parse_row(line)
+                if legacy_format:
+                    cells = self._convert_legacy_row(cells)
+
+                parsed = self._parse_row(cells)
                 if parsed is None:
                     continue
 
                 mode, row_stats = parsed
-                mode_entries = table[mode]
-                existing = mode_entries.get(row_stats.name)
-                if existing is None:
-                    mode_entries[row_stats.name] = row_stats
-                else:
-                    mode_entries[row_stats.name] = PlayerStats(
+                existing = table[mode].get(row_stats.key)
+                if existing is not None:
+                    row_stats = PlayerStats(
+                        key=row_stats.key,
                         name=row_stats.name,
                         plays=existing.plays + row_stats.plays,
                         wins=existing.wins + row_stats.wins,
                     )
+                table[mode][row_stats.key] = row_stats
+        except csv.Error:
+            # CSV로 해석할 수 없는 지점을 만나면 그 앞까지 읽은 전적만 사용한다.
+            pass
 
         return table
 
-    def _parse_row(self, line: str) -> tuple[GameMode, PlayerStats] | None:
-        """CSV 한 줄을 파싱한다. 쉼표 포함 이름을 보존하기 위해 최대 3회만 분할한다."""
-        parts = line.split(",", 3)
-        if len(parts) != 4:
+    @staticmethod
+    def _convert_legacy_row(cells: list[str]) -> list[str]:
+        """이전 형식(mode,plays,wins,name) 한 줄을 현재 열 순서로 바꾼다.
+
+        이전 형식에는 사용자 ID가 없으므로 콘솔 닉네임 전적으로 옮긴다.
+        """
+        if len(cells) < len(LEGACY_CSV_FIELDS):
+            return cells
+
+        mode_raw, plays_raw, wins_raw = cells[:3]
+        name = ",".join(cells[3:])
+        return [mode_raw, f"{SOURCE_CONSOLE}:{name}", name, plays_raw, wins_raw]
+
+    @staticmethod
+    def _parse_row(cells: list[str]) -> tuple[GameMode, PlayerStats] | None:
+        """CSV 한 줄을 전적 객체로 바꾼다. 형식에 맞지 않으면 None을 반환한다."""
+        if len(cells) != len(CSV_FIELDS):
             return None
 
-        mode_raw, plays_raw, wins_raw, name_raw = parts
-        try:
-            mode = GameMode(mode_raw.strip())
-        except ValueError:
-            return None
-
-        plays_str = plays_raw.strip()
-        wins_str = wins_raw.strip()
+        mode_raw, key, name, plays_raw, wins_raw = cells
         if not (
-            plays_str.isascii()
-            and plays_str.isdigit()
-            and wins_str.isascii()
-            and wins_str.isdigit()
+            plays_raw.isascii()
+            and plays_raw.isdigit()
+            and wins_raw.isascii()
+            and wins_raw.isdigit()
         ):
             return None
 
-        plays = int(plays_str)
-        wins = int(wins_str)
-        name = name_raw.strip()
-
-        if plays <= 0 or wins < 0 or wins > plays or not name:
+        try:
+            mode = GameMode(mode_raw)
+            plays = int(plays_raw)
+            wins = int(wins_raw)
+            if plays <= 0:
+                return None
+            return mode, PlayerStats(key=key, name=name, plays=plays, wins=wins)
+        except ValueError:
             return None
 
-        return mode, PlayerStats(name=name, plays=plays, wins=wins)
-
-    def _write_table(self, table: dict[GameMode, dict[str, PlayerStats]]) -> None:
+    def _write_table(self, table: StatsTable) -> None:
         """임시 파일에 전체 CSV를 기록하고 fsync 후 os.replace로 원자적으로 교체한다."""
         parent = self._file_path.parent
         parent.mkdir(parents=True, exist_ok=True)
@@ -301,7 +264,7 @@ class StatsRepository:
         try:
             with tempfile.NamedTemporaryFile(
                 mode="w",
-                encoding="utf-8",
+                encoding=WRITE_ENCODING,
                 newline="",
                 dir=parent,
                 prefix=f".{self._file_path.name}.",
@@ -309,11 +272,12 @@ class StatsRepository:
                 delete=False,
             ) as tmp_file:
                 tmp_path = tmp_file.name
-                tmp_file.write(f"{CSV_HEADER}\n")
+                writer = csv.writer(tmp_file, lineterminator="\n")
+                writer.writerow(CSV_FIELDS)
                 for mode in GameMode:
                     for item in self._sort_entries(table[mode]):
-                        tmp_file.write(
-                            f"{mode.value},{item.plays},{item.wins},{item.name}\n"
+                        writer.writerow(
+                            [mode.value, item.key, item.name, item.plays, item.wins]
                         )
                 tmp_file.flush()
                 os.fsync(tmp_file.fileno())
@@ -329,5 +293,5 @@ class StatsRepository:
         """승리 수 내림차순, 승률 내림차순, 이름 오름차순으로 정렬한다."""
         return sorted(
             entries.values(),
-            key=lambda item: (-item.wins, -item.win_rate, item.name),
+            key=lambda item: (-item.wins, -item.win_rate, item.name, item.key),
         )

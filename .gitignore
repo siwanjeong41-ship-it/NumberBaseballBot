@@ -12,6 +12,8 @@ __pycache__/
 # 런타임 생성 데이터 및 임시 파일
 stats.csv
 *.tmp
+*.bak
+charts/
 
 # API 매뉴얼 및 과제 제출 산출물
 api_manual/

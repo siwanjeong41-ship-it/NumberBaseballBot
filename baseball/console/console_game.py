@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import getpass
 import math
+from pathlib import Path
 import time
 from typing import Final
 
@@ -16,6 +17,7 @@ from baseball.model.player import Player
 from baseball.model.rules import GameRules
 from baseball.model.secret_number import SecretNumber
 from baseball.model.session import GameSession
+from baseball.stats.recorder import StatsRecorder
 from baseball.stats.repository import StatsRepository
 
 InputFunc = Callable[[str], str]
@@ -29,17 +31,22 @@ _CONFIRM_NO: Final[frozenset[str]] = frozenset({"n", "no", "아니오", "아니�
 
 
 class ConsoleGameListener(GameListener):
-    """콘솔 환경에서 게임 세션 이벤트를 출력하고 종료 시 전적을 저장하는 리스너."""
+    """콘솔 환경에서 게임 세션 이벤트를 화면에 출력하는 리스너.
+
+    전적 저장은 StatsRecorder가 맡고, 이 클래스는 저장 결과를 안내만 한다.
+    """
 
     def __init__(
         self,
         session: GameSession,
-        stats_repository: StatsRepository,
+        stats_recorder: StatsRecorder,
+        stats_path: Path,
         *,
         output_fn: OutputFunc = print,
     ) -> None:
         self._session: GameSession = session
-        self._stats_repository: StatsRepository = stats_repository
+        self._stats_recorder: StatsRecorder = stats_recorder
+        self._stats_path: Path = stats_path
         self._output: OutputFunc = output_fn
 
     def on_turn_order_decided(self, order: tuple[Player, ...]) -> None:
@@ -93,8 +100,8 @@ class ConsoleGameListener(GameListener):
         winner: Player | None,
         answer: SecretNumber | None,
     ) -> None:
-        """결과 안내 전에 전적을 저장하고 최종 게임 결과를 출력한다."""
-        save_notice = self._save_stats(winner)
+        """최종 게임 결과와 전적 저장 결과를 출력한다."""
+        save_notice = self._build_save_notice()
 
         self._output("")
         self._output("=" * 44)
@@ -114,17 +121,13 @@ class ConsoleGameListener(GameListener):
         self._output("")
         self._output("[무효] 게임이 중도 취소되어 무효 처리되었다. 전적은 저장되지 않는다.")
 
-    def _save_stats(self, winner: Player | None) -> str:
-        """종료된 게임 결과를 CSV 저장소에 기록하고 결과 안내 문구를 반환한다."""
-        try:
-            self._stats_repository.record_result(
-                self._session.mode,
-                self._session.players,
-                winner,
-            )
-        except (OSError, ValueError) as exc:
-            return f"[경고] 전적 저장에 실패했다: {exc}"
-        return f"[저장] 전적을 {self._stats_repository.file_path}에 기록했다."
+    def _build_save_notice(self) -> str:
+        """StatsRecorder의 저장 결과를 확인해 안내 문구를 만든다."""
+        if self._stats_recorder.error is not None:
+            return f"[경고] 전적 저장에 실패했다: {self._stats_recorder.error}"
+        if self._stats_recorder.saved:
+            return f"[저장] 전적을 {self._stats_path}에 기록했다."
+        return "[경고] 전적이 저장되지 않았다."
 
 
 class ConsoleGame:
@@ -146,11 +149,15 @@ class ConsoleGame:
         self._secret_input: InputFunc = secret_input_fn
         self._output: OutputFunc = output_fn
         self._clock: ClockFunc = clock_fn
+        # 전적 저장 리스너를 먼저 등록해야 화면 리스너가 저장 결과를 안내할 수 있다.
+        self._stats_recorder: StatsRecorder = StatsRecorder(session, stats_repository)
         self._listener: ConsoleGameListener = ConsoleGameListener(
             session,
-            stats_repository,
+            self._stats_recorder,
+            stats_repository.file_path,
             output_fn=output_fn,
         )
+        self._session.add_listener(self._stats_recorder)
         self._session.add_listener(self._listener)
 
     def play(self) -> GameSession:

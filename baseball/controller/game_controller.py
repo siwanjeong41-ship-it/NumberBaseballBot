@@ -18,7 +18,7 @@ from baseball.model.listener import GameListener
 from baseball.model.player import Player
 from baseball.model.rules import GameRules
 from baseball.model.secret_number import SecretNumber
-from baseball.model.session import GameSession
+from baseball.model.session import GameSession, create_session
 
 
 class StatsRepositoryProtocol(Protocol):
@@ -416,7 +416,7 @@ class GameController:
                     f"{self._mode.min_players}~{self._mode.max_players}명이 필요하다."
                 )
 
-            session = GameSession(self._mode, self._lobby_players, rng=self._rng)
+            session = create_session(self._mode, self._lobby_players, rng=self._rng)
             session.add_listener(self._bridge)
             self._session = session
             self._pending_ai_player = None
