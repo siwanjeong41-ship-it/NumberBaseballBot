@@ -51,20 +51,21 @@ class SecretInputModal(discord.ui.Modal):
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         """입력값을 검증하여 컨트롤러에 등록하고 본인에게만 결과를 안내한다."""
+        await interaction.response.defer(ephemeral=True)
         raw_value = self.secret_input.value.strip()
         try:
             snap = await self._controller.submit_secret(interaction.user.id, raw_value)
         except (InvalidInputException, PermissionError, ValueError, RuntimeError) as exc:
-            await interaction.response.send_message(f"⚠️ {exc}", ephemeral=True)
+            await interaction.followup.send(f"⚠️ {exc}", ephemeral=True)
             return
 
         if snap.stage is ControllerStage.PLAYING:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "✅ 비밀 숫자 설정을 완료했다. 모든 참가자가 준비되어 게임을 시작한다.",
                 ephemeral=True,
             )
         else:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "✅ 비밀 숫자가 저장되었다. 다른 참가자의 입력을 기다린다.",
                 ephemeral=True,
             )
