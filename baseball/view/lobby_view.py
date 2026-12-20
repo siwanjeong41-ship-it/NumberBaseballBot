@@ -44,13 +44,11 @@ class LobbyView(discord.ui.View):
         self,
         controller: GameController,
         *,
-        on_state_updated: SnapshotHandler | None = None,
         on_game_started: SnapshotHandler | None = None,
         timeout: float | None = 300,
     ) -> None:
         super().__init__(timeout=timeout)
         self._controller = controller
-        self._on_state_updated = on_state_updated
         self._on_game_started = on_game_started
         self._sync_button_states()
 
@@ -75,10 +73,7 @@ class LobbyView(discord.ui.View):
             await interaction.response.edit_message(embed=build_lobby_embed(snap), view=self)
         elif snap.stage is ControllerStage.SETUP:
             self.stop()
-            setup_view = SecretSetupView(
-                self._controller,
-                on_state_updated=self._on_state_updated,
-            )
+            setup_view = SecretSetupView(self._controller)
             await interaction.response.edit_message(embed=build_setup_embed(snap), view=setup_view)
         elif snap.stage is ControllerStage.ABORTED:
             self.stop()
@@ -91,9 +86,6 @@ class LobbyView(discord.ui.View):
         else:
             self.stop()
             await interaction.response.edit_message(embed=build_lobby_embed(snap), view=None)
-
-        if self._on_state_updated is not None:
-            await self._on_state_updated(snap)
 
     @discord.ui.button(label="참가", style=discord.ButtonStyle.success, emoji="🙋")
     async def join_button(

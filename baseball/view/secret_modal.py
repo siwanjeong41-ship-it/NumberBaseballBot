@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-
 import discord
 from discord.utils import escape_markdown
 
 from baseball.controller.game_controller import ControllerStage, GameController, GameSnapshot
 from baseball.model.exceptions import InvalidInputException
 from baseball.model.rules import GameRules
-
-SnapshotHandler = Callable[[GameSnapshot], Awaitable[None]]
 
 
 def build_setup_embed(snapshot: GameSnapshot) -> discord.Embed:
@@ -40,15 +36,9 @@ def build_setup_embed(snapshot: GameSnapshot) -> discord.Embed:
 class SecretInputModal(discord.ui.Modal):
     """참가자 본인의 비밀 숫자를 비공개로 입력받는 Discord Modal."""
 
-    def __init__(
-        self,
-        controller: GameController,
-        *,
-        on_state_updated: SnapshotHandler | None = None,
-    ) -> None:
+    def __init__(self, controller: GameController) -> None:
         super().__init__(title="비밀 숫자 설정", timeout=180)
         self._controller = controller
-        self._on_state_updated = on_state_updated
 
         self.secret_input: discord.ui.TextInput[SecretInputModal] = discord.ui.TextInput(
             label=f"비밀 숫자 ({GameRules.MIN_DIGIT}~{GameRules.MAX_DIGIT}, 중복 없는 {GameRules.DIGITS}자리)",
@@ -79,9 +69,6 @@ class SecretInputModal(discord.ui.Modal):
                 ephemeral=True,
             )
 
-        if self._on_state_updated is not None:
-            await self._on_state_updated(snap)
-
     async def on_error(
         self,
         interaction: discord.Interaction,
@@ -102,12 +89,10 @@ class SecretSetupView(discord.ui.View):
         self,
         controller: GameController,
         *,
-        on_state_updated: SnapshotHandler | None = None,
         timeout: float | None = 300,
     ) -> None:
         super().__init__(timeout=timeout)
         self._controller = controller
-        self._on_state_updated = on_state_updated
         self._initial_ready_ids = controller.snapshot.secret_ready_ids
 
     @discord.ui.button(
@@ -144,9 +129,7 @@ class SecretSetupView(discord.ui.View):
             )
             return
 
-        await interaction.response.send_modal(
-            SecretInputModal(self._controller, on_state_updated=self._on_state_updated)
-        )
+        await interaction.response.send_modal(SecretInputModal(self._controller))
 
     @discord.ui.button(
         label="설정 취소",
@@ -160,7 +143,7 @@ class SecretSetupView(discord.ui.View):
     ) -> None:
         """참가자 또는 방장이 비밀 숫자 설정 단계를 취소해 무효 처리한다."""
         try:
-            snap = await self._controller.cancel_game(
+            await self._controller.cancel_game(
                 interaction.user.id,
                 reason=f"{interaction.user.display_name}님이 비밀 숫자 설정을 취소하여 무효 처리되었다.",
             )
@@ -170,8 +153,6 @@ class SecretSetupView(discord.ui.View):
 
         self.stop()
         await interaction.response.send_message("게임을 취소하고 무효 처리했다.", ephemeral=True)
-        if self._on_state_updated is not None:
-            await self._on_state_updated(snap)
 
     async def on_timeout(self) -> None:
         """설정 진행 없이 제한 시간이 지나면 게임을 무효 처리하여 채널 점유를 해제한다."""

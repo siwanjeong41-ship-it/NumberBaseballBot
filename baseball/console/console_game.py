@@ -144,7 +144,6 @@ class ConsoleGame:
         clock_fn: ClockFunc = time.monotonic,
     ) -> None:
         self._session: GameSession = session
-        self._stats_repository: StatsRepository = stats_repository
         self._input: InputFunc = input_fn
         self._secret_input: InputFunc = secret_input_fn
         self._output: OutputFunc = output_fn
