@@ -6,14 +6,12 @@ import asyncio
 from collections.abc import Sequence
 
 import discord
+from discord.utils import escape_markdown
 
 from baseball.model.enums import GameMode
+from baseball.stats.chart import DEFAULT_CHART_TOP_N, build_win_rate_chart
 from baseball.stats.player_stats import PlayerStats
-from baseball.stats.repository import (
-    DEFAULT_CHART_TOP_N,
-    StatsRepository,
-    build_win_rate_chart,
-)
+from baseball.stats.repository import SOURCE_DISCORD, StatsRepository
 
 _MAX_EMBED_RANK_LINES: int = 10
 _BAR_LENGTH: int = 10
@@ -44,14 +42,14 @@ def build_stats_embed(
     file_name: str = "stats.csv",
     max_lines: int = _MAX_EMBED_RANK_LINES,
 ) -> discord.Embed:
-    """지정 모드의 전적 순위표와 그래프를 담은 Embed를 생성한다."""
+    """지정 모드의 Discord 전적 순위표와 그래프를 담은 Embed를 생성한다."""
     embed = discord.Embed(
         title=f"📊 숫자야구 전적 — {mode.display_name}",
         color=discord.Color.blurple(),
     )
 
     if not stats_list:
-        embed.description = "저장된 전적이 없다."
+        embed.description = "Discord에서 진행한 게임의 전적이 아직 없다."
         embed.set_footer(text=f"기준 파일: {file_name} · 정렬: 승리 수 → 승률 → 이름")
         return embed
 
@@ -60,7 +58,7 @@ def build_stats_embed(
     for rank, item in enumerate(display_items, start=1):
         bar = _build_progress_bar(item.win_rate)
         lines.append(
-            f"{_format_rank_badge(rank)} **{item.name}** — "
+            f"{_format_rank_badge(rank)} **{escape_markdown(item.name)}** — "
             f"{item.wins}승/{item.plays}전 ({item.win_rate_text}) `{bar}`"
         )
 
@@ -77,7 +75,7 @@ def build_stats_embed(
 
     embed.set_footer(
         text=(
-            f"총 {len(stats_list)}명 기록 · 기준 파일: {file_name} · "
+            f"Discord 전적 {len(stats_list)}명 · 기준 파일: {file_name} · "
             "정렬: 승리 수 → 승률 → 이름"
         )
     )
@@ -90,8 +88,12 @@ async def prepare_stats_payload(
     *,
     top_n: int = DEFAULT_CHART_TOP_N,
 ) -> tuple[discord.Embed, discord.File | None]:
-    """stats.csv에서 최신 전적을 비동기 스레드로 읽어 Embed와 차트 파일을 구성한다."""
-    stats_map = await asyncio.to_thread(repository.load_stats)
+    """stats.csv에서 최신 Discord 전적을 읽어 Embed와 차트 파일을 구성한다.
+
+    콘솔 모드에서 닉네임으로 쌓은 전적은 제외하고, Discord 사용자 ID로 기록한 전적만 보여 준다.
+    파일 읽기와 그래프 생성은 봇이 멈추지 않도록 별도 스레드에서 수행한다.
+    """
+    stats_map = await asyncio.to_thread(repository.load_stats, SOURCE_DISCORD)
     entries = stats_map[mode]
     chart_buffer = await asyncio.to_thread(
         build_win_rate_chart,

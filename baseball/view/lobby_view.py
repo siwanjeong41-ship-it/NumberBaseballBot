@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 
 import discord
+from discord.utils import escape_markdown
 
 from baseball.controller.game_controller import ControllerStage, GameController, GameSnapshot
 from baseball.model.enums import GameMode
@@ -28,13 +29,8 @@ def build_lobby_embed(snapshot: GameSnapshot) -> discord.Embed:
 
     lines: list[str] = []
     for index, player in enumerate(snapshot.players, start=1):
-        badges: list[str] = []
-        if player.user_id == snapshot.host_id:
-            badges.append("방장")
-        if player.is_computer:
-            badges.append("AI")
-        badge_text = f" ({', '.join(badges)})" if badges else ""
-        lines.append(f"{index}. **{player.name}**{badge_text}")
+        badge_text = " (방장)" if player.user_id == snapshot.host_id else ""
+        lines.append(f"{index}. **{escape_markdown(player.name)}**{badge_text}")
 
     embed.add_field(name="참가자 목록", value="\n".join(lines) or "없음", inline=False)
     embed.set_footer(text=snapshot.event_message)
@@ -42,7 +38,7 @@ def build_lobby_embed(snapshot: GameSnapshot) -> discord.Embed:
 
 
 class LobbyView(discord.ui.View):
-    """게임 로비 참가, AI 추가, 나가기, 시작, 취소를 처리하는 Discord View."""
+    """게임 로비 참가, 나가기, 시작, 취소를 처리하는 Discord View."""
 
     def __init__(
         self,
@@ -65,7 +61,6 @@ class LobbyView(discord.ui.View):
         is_full = len(snap.players) >= snap.mode.max_players
 
         self.join_button.disabled = (not is_lobby) or is_pve or is_full
-        self.add_ai_button.disabled = (not is_lobby) or is_pve or is_full
         self.leave_button.disabled = not is_lobby
         self.start_button.disabled = not self._controller.can_start_lobby()
         self.cancel_button.disabled = not is_lobby
@@ -89,7 +84,7 @@ class LobbyView(discord.ui.View):
             self.stop()
             embed = discord.Embed(
                 title="🚫 로비 취소됨",
-                description=snap.event_message,
+                description=escape_markdown(snap.event_message),
                 color=discord.Color.light_grey(),
             )
             await interaction.response.edit_message(embed=embed, view=None)
@@ -113,20 +108,6 @@ class LobbyView(discord.ui.View):
                 interaction.user.display_name,
             )
         except (ValueError, RuntimeError) as exc:
-            await interaction.response.send_message(f"⚠️ {exc}", ephemeral=True)
-            return
-        await self._refresh_message(interaction, snap)
-
-    @discord.ui.button(label="AI 추가", style=discord.ButtonStyle.secondary, emoji="🤖")
-    async def add_ai_button(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button[LobbyView],
-    ) -> None:
-        """단독 시연용 테스트 AI 참가자를 로비에 추가한다(방장 전용)."""
-        try:
-            snap = await self._controller.add_bot_player(interaction.user.id)
-        except (PermissionError, ValueError, RuntimeError) as exc:
             await interaction.response.send_message(f"⚠️ {exc}", ephemeral=True)
             return
         await self._refresh_message(interaction, snap)

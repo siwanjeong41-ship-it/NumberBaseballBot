@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 
 import discord
+from discord.utils import escape_markdown
 
 from baseball.controller.game_controller import ControllerStage, GameController, GameSnapshot
 from baseball.model.exceptions import InvalidInputException
@@ -29,8 +30,7 @@ def build_setup_embed(snapshot: GameSnapshot) -> discord.Embed:
     lines: list[str] = []
     for player in snapshot.players:
         status = "✅ 설정 완료" if player.has_secret else "⏳ 대기 중"
-        tag = " (AI)" if player.is_computer else ""
-        lines.append(f"• **{player.name}**{tag} — {status}")
+        lines.append(f"• **{escape_markdown(player.name)}** — {status}")
 
     embed.add_field(name="설정 현황", value="\n".join(lines) or "참가자 없음", inline=False)
     embed.set_footer(text=snapshot.event_message)

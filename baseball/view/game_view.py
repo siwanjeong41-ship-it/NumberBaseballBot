@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import discord
+from discord.utils import escape_markdown
 
 from baseball.controller.game_controller import (
     ControllerStage,
@@ -35,8 +36,14 @@ def _format_logs_field(logs: tuple[str, ...]) -> str:
         current_len += addition
 
     selected.reverse()
-    body = "\n".join(selected)
+    # 기록은 코드 블록 안에 표시하므로, 블록을 끊는 백틱만 작은따옴표로 바꾼다.
+    body = "\n".join(selected).replace("`", "'")
     return f"```text\n{body}\n```"
+
+
+def _join_names(players: tuple[PlayerInfo, ...]) -> str:
+    """참가자 이름을 Embed 서식이 깨지지 않게 처리해 쉼표로 이어 붙인다."""
+    return ", ".join(escape_markdown(player.name) for player in players)
 
 
 def _format_turn_order(snapshot: GameSnapshot) -> str:
@@ -47,12 +54,13 @@ def _format_turn_order(snapshot: GameSnapshot) -> str:
     current_id = snapshot.current_player.user_id if snapshot.current_player else None
     parts: list[str] = []
     for player in snapshot.turn_order:
+        name = escape_markdown(player.name)
         if not player.alive:
-            parts.append(f"~~{player.name}~~")
+            parts.append(f"~~{name}~~")
         elif player.user_id == current_id:
-            parts.append(f"**[{player.name}]**")
+            parts.append(f"**[{name}]**")
         else:
-            parts.append(player.name)
+            parts.append(name)
     return " → ".join(parts)
 
 
@@ -66,9 +74,7 @@ def _build_playing_embed(snapshot: GameSnapshot) -> discord.Embed:
 
     current = snapshot.current_player
     if current is not None:
-        turn_text = f"**{current.name}**님 차례"
-        if current.is_computer:
-            turn_text += " (AI 자동 응수 중)"
+        turn_text = f"**{escape_markdown(current.name)}**님 차례"
     else:
         turn_text = "대기 중"
     embed.add_field(name="현재 턴", value=turn_text, inline=True)
@@ -90,12 +96,11 @@ def _build_playing_embed(snapshot: GameSnapshot) -> discord.Embed:
         )
         status_text = f"남은 시도: **{remaining}/{GameRules.PVE_MAX_ATTEMPTS}**"
     elif mode is GameMode.MULTI:
-        alive_text = ", ".join(p.name for p in snapshot.alive_players) or "없음"
-        eliminated_text = ", ".join(p.name for p in snapshot.eliminated_players) or "없음"
+        alive_text = _join_names(snapshot.alive_players) or "없음"
+        eliminated_text = _join_names(snapshot.eliminated_players) or "없음"
         status_text = f"생존: {alive_text} / 탈락: {eliminated_text}"
     else:
-        opponents = ", ".join(p.name for p in snapshot.players)
-        status_text = f"대결: {opponents}"
+        status_text = f"대결: {_join_names(snapshot.players)}"
     embed.add_field(name="상태", value=status_text, inline=False)
 
     if mode is not GameMode.PVE and snapshot.turn_order:
@@ -120,12 +125,13 @@ def _build_finished_embed(snapshot: GameSnapshot) -> discord.Embed:
     winner = snapshot.winner
 
     if winner is not None:
+        winner_name = escape_markdown(winner.name)
         title = (
-            f"🏆 {mode.display_name} — {winner.name}님 우승!"
+            f"🏆 {mode.display_name} — {winner_name}님 우승!"
             if mode is GameMode.MULTI
-            else f"🏆 {mode.display_name} — {winner.name}님 승리!"
+            else f"🏆 {mode.display_name} — {winner_name}님 승리!"
         )
-        description = f"**{winner.name}**님이 최종 승리했다."
+        description = f"**{winner_name}**님이 최종 승리했다."
         color = discord.Color.green()
     else:
         title = f"💥 {mode.display_name} — 실패"
@@ -138,7 +144,7 @@ def _build_finished_embed(snapshot: GameSnapshot) -> discord.Embed:
     if snapshot.stats_save_error:
         embed.add_field(
             name="전적 저장 경고",
-            value=f"⚠️ {snapshot.stats_save_error}",
+            value=f"⚠️ {escape_markdown(snapshot.stats_save_error)}",
             inline=False,
         )
     else:
@@ -162,7 +168,7 @@ def _build_aborted_embed(snapshot: GameSnapshot) -> discord.Embed:
     embed = discord.Embed(
         title=f"🚫 {snapshot.mode.display_name} — 무효 종료",
         description=(
-            f"{snapshot.event_message}\n"
+            f"{escape_markdown(snapshot.event_message)}\n"
             "무효 처리된 게임은 전적에 기록되지 않는다."
         ),
         color=discord.Color.light_grey(),
@@ -236,7 +242,9 @@ class GuessInputModal(discord.ui.Modal):
             await interaction.response.send_message(f"⚠️ {exc}", ephemeral=True)
             return
 
-        target_prefix = f"[{self._target_name}] " if self._target_name else ""
+        target_prefix = (
+            f"[{escape_markdown(self._target_name)}] " if self._target_name else ""
+        )
         message = f"🎯 {target_prefix}**{raw_value}** → **{result}**"
         if snap.stage is ControllerStage.FINISHED:
             if snap.winner is not None and snap.winner.user_id == interaction.user.id:
@@ -346,7 +354,7 @@ class TargetSelect(discord.ui.Select["GameView"]):
                 discord.SelectOption(
                     label=target.name,
                     value=str(target.user_id),
-                    description="테스트 AI 상대" if target.is_computer else "생존 참가자",
+                    description="생존 참가자",
                     default=(preselected_id is not None and target.user_id == preselected_id),
                 )
                 for target in targets
@@ -386,7 +394,8 @@ class TargetSelect(discord.ui.Select["GameView"]):
 
         if interaction.user.id != current.user_id:
             await interaction.response.send_message(
-                f"⚠️ 현재 **{current.name}**님의 턴이다. 본인 턴에만 상대를 지목할 수 있다.",
+                f"⚠️ 현재 **{escape_markdown(current.name)}**님의 턴이다. "
+                "본인 턴에만 상대를 지목할 수 있다.",
                 ephemeral=True,
             )
             return
@@ -410,7 +419,8 @@ class TargetSelect(discord.ui.Select["GameView"]):
 
         view.set_selected_target(target.user_id)
         await interaction.response.send_message(
-            f"🎯 공격 대상으로 **{target.name}**님을 선택했다. 이제 **추측 입력** 버튼을 누른다.",
+            f"🎯 공격 대상으로 **{escape_markdown(target.name)}**님을 선택했다. "
+            "이제 **추측 입력** 버튼을 누른다.",
             ephemeral=True,
         )
 
@@ -427,11 +437,8 @@ class GameView(discord.ui.View):
         super().__init__(timeout=timeout)
         self._controller = controller
         snap = controller.snapshot
-        current = snap.current_player
-        is_human_turn = (
-            snap.stage is ControllerStage.PLAYING
-            and current is not None
-            and not current.is_computer
+        is_turn_active = (
+            snap.stage is ControllerStage.PLAYING and snap.current_player is not None
         )
 
         self._selected_target_id: int | None = None
@@ -441,7 +448,7 @@ class GameView(discord.ui.View):
             self.add_item(
                 TargetSelect(
                     snap.valid_targets,
-                    disabled=not is_human_turn,
+                    disabled=not is_turn_active,
                     preselected_id=self._selected_target_id,
                 )
             )
@@ -453,7 +460,7 @@ class GameView(discord.ui.View):
             label="추측 입력",
             style=discord.ButtonStyle.primary,
             emoji="🎯",
-            disabled=not is_human_turn,
+            disabled=not is_turn_active,
             row=button_row,
         )
         self.guess_button.callback = self._on_guess_clicked
@@ -463,7 +470,7 @@ class GameView(discord.ui.View):
             label="기권",
             style=discord.ButtonStyle.danger,
             emoji="🏳️",
-            disabled=not is_human_turn,
+            disabled=not is_turn_active,
             row=button_row,
         )
         self.give_up_button.callback = self._on_give_up_clicked
@@ -491,7 +498,7 @@ class GameView(discord.ui.View):
 
         if interaction.user.id != current.user_id:
             await interaction.response.send_message(
-                f"⚠️ 현재 **{current.name}**님의 턴이다.",
+                f"⚠️ 현재 **{escape_markdown(current.name)}**님의 턴이다.",
                 ephemeral=True,
             )
             return
@@ -539,7 +546,7 @@ class GameView(discord.ui.View):
 
         if interaction.user.id != current.user_id:
             await interaction.response.send_message(
-                f"⚠️ 현재 **{current.name}**님의 턴일 때만 기권할 수 있다.",
+                f"⚠️ 현재 **{escape_markdown(current.name)}**님의 턴일 때만 기권할 수 있다.",
                 ephemeral=True,
             )
             return
